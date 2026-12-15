@@ -1,0 +1,77 @@
+name: uzbek-stt-bot
+
+x-bot-common: &bot-common
+  build:
+    context: .
+    dockerfile: Dockerfile
+  env_file:
+    - .env
+  environment:
+    DATABASE_URL: postgresql+asyncpg://stt:stt@postgres:5432/stt
+    REDIS_URL: redis://redis:6379/0
+    STORAGE_DIR: /data
+    ENVIRONMENT: production
+  volumes:
+    - bot-data:/data
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
+  stop_grace_period: 60s
+  healthcheck:
+    test:
+      - CMD
+      - python
+      - -c
+      - "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).status == 200 else 1)"
+    interval: 30s
+    timeout: 5s
+    retries: 3
+    start_period: 30s
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: stt
+      POSTGRES_PASSWORD: stt
+      POSTGRES_DB: stt
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stt -d stt"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  bot:
+    <<: *bot-common
+    ports:
+      - "8080:8080"
+
+  # Optional second application instance used to demonstrate that the global
+  # concurrency limit is shared through Redis:
+  #   docker compose --profile ha up -d --build
+  bot-2:
+    <<: *bot-common
+    profiles: ["ha"]
+
+volumes:
+  pg-data:
+  redis-data:
+  bot-data:

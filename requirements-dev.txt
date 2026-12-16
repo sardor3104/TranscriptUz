@@ -1,0 +1,7 @@
+-r requirements.txt
+
+pytest==8.4.2
+pytest-asyncio==1.2.0
+fakeredis[lua]==2.31.3
+httpx==0.28.1
+anyio==4.11.0

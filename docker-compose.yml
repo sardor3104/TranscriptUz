@@ -1,0 +1,105 @@
+name: uzbek-stt-bot
+
+x-bot-common: &bot-common
+  build:
+    context: .
+    dockerfile: Dockerfile
+  env_file:
+    - .env
+  environment:
+    DATABASE_URL: postgresql+asyncpg://stt:stt@postgres:5432/stt
+    REDIS_URL: redis://redis:6379/0
+    STORAGE_DIR: /data
+    ENVIRONMENT: production
+    TELEGRAM_API_URL: ${TELEGRAM_API_URL:-}
+    TELEGRAM_API_LOCAL: ${TELEGRAM_API_LOCAL:-false}
+  volumes:
+    - bot-data:/data
+    - bot-api-data:/var/lib/telegram-bot-api
+  # Telegram's local Bot API server writes downloaded files as
+  # `telegram-bot-api:telegram-bot-api` (uid/gid 101) with mode 0640.
+  # The bot process runs as `appuser` (uid 10001), so it needs the matching
+  # supplementary group to read them; without this every local-mode download
+  # fails with PermissionError.
+  group_add:
+    - "101"
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    telegram-bot-api:
+      condition: service_started
+      required: false
+  restart: unless-stopped
+  stop_grace_period: 60s
+  healthcheck:
+    test:
+      - CMD
+      - python
+      - -c
+      - "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).status == 200 else 1)"
+    interval: 30s
+    timeout: 5s
+    retries: 3
+    start_period: 30s
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: stt
+      POSTGRES_PASSWORD: stt
+      POSTGRES_DB: stt
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stt -d stt"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  bot:
+    <<: *bot-common
+    ports:
+      - "8080:8080"
+
+  # Optional second application instance used to demonstrate that the global
+  # concurrency limit is shared through Redis:
+  #   docker compose --profile ha up -d --build
+  bot-2:
+    <<: *bot-common
+    profiles: ["ha"]
+
+  # Self-hosted Bot API server in --local mode, required for files larger than 20 MB.
+  # Start with: docker compose --profile local-api up -d --build
+  # See README section "100 MB gacha fayllar".
+  telegram-bot-api:
+    image: aiogram/telegram-bot-api:latest
+    profiles: ["local-api"]
+    environment:
+      TELEGRAM_API_ID: ${TELEGRAM_API_ID:-}
+      TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:-}
+      TELEGRAM_LOCAL: "1"
+    volumes:
+      - bot-api-data:/var/lib/telegram-bot-api
+    restart: unless-stopped
+
+volumes:
+  pg-data:
+  redis-data:
+  bot-data:
+  bot-api-data:
